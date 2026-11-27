@@ -5144,5 +5144,121 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:8px 28px;justify-content:space-betw
   var t=document.getElementById('free-txt'); if(t) t.textContent='Livro completo · de graça';
 })();
 </script>
+<style>
+.ouvir-bar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:35;display:flex;align-items:center;gap:6px;background:color-mix(in srgb,var(--paper) 94%,transparent);border:1px solid var(--sun);padding:6px 8px;box-shadow:0 10px 30px -10px rgba(0,0,0,.7);max-width:calc(100vw - 24px)}
+.ouvir-bar button{font-family:var(--display);font-size:13px;letter-spacing:.04em;background:transparent;color:var(--ink);border:1px solid var(--rule);padding:7px 10px;cursor:pointer;min-width:40px}
+.ouvir-bar button:hover{border-color:var(--sun)}
+.ouvir-bar .ov-info{font-family:var(--mono);font-size:11.5px;color:var(--muted);padding:0 4px;white-space:nowrap}
+.sheet .falando{background:rgba(224,160,74,.22);box-shadow:-6px 0 0 rgba(224,160,74,.22),6px 0 0 rgba(224,160,74,.22);border-radius:2px;transition:background .3s}
+.sheet[data-papel="noite"] .falando{background:rgba(224,160,74,.16)}
+.ouvindo .sheet .text p{cursor:pointer}
+body.foco .ouvir-bar{display:flex!important}
+@media (max-width:560px){.ouvir-bar{bottom:calc(64px + env(safe-area-inset-bottom,0px))}.ouvir-bar .ov-info{display:none}}
+</style>
+<div class="ouvir-bar" id="ouvir-bar" hidden role="region" aria-label="Leitura em voz alta">
+  <button type="button" id="ov-play" aria-label="Pausar">❚❚</button>
+  <button type="button" id="ov-ant" aria-label="Parágrafo anterior">«</button>
+  <button type="button" id="ov-prox" aria-label="Próximo parágrafo">»</button>
+  <button type="button" id="ov-vel" aria-label="Velocidade da voz">1×</button>
+  <span class="ov-info" id="ov-info" aria-live="off"></span>
+  <button type="button" id="ov-parar" aria-label="Parar a leitura em voz alta">✕</button>
+</div>
+<script>
+(function(){
+  var ss=window.speechSynthesis, sheet=document.getElementById('sheet'), mid=document.querySelector('.rt-mid');
+  if(!sheet || !mid) return;
+  var btn=document.createElement('button'); btn.type='button'; btn.className='rt'; btn.id='t-ouvir'; btn.setAttribute('aria-pressed','false');
+  btn.textContent='▶ ouvir'; btn.setAttribute('aria-label','Ouvir o capítulo em voz alta'); mid.insertBefore(btn, mid.firstChild);
+  var bar=document.getElementById('ouvir-bar'), bPlay=document.getElementById('ov-play'), bVel=document.getElementById('ov-vel'), info=document.getElementById('ov-info');
+  function ls(k,v){ try{ if(v===undefined) return localStorage.getItem(k); localStorage.setItem(k,String(v)); }catch(e){ return null; } }
+  if(!ss || !window.SpeechSynthesisUtterance){ btn.addEventListener('click', function(){ alert('Este navegador não tem leitura em voz alta. Tente pelo Chrome, Edge ou Safari atualizados.'); }); return; }
+
+  var VEL=[0.8,1,1.2,1.4,1.7], vel=parseFloat(ls('ov_vel')||'1')||1;
+  bVel.textContent=String(vel).replace('.',',')+'×';
+  var voz=null;
+  function escolheVoz(){
+    var vs=ss.getVoices().filter(function(v){ return /^pt(-|_)?BR/i.test(v.lang) || /portugu[eê]s.*brasil/i.test(v.name); });
+    if(!vs.length) vs=ss.getVoices().filter(function(v){ return /^pt/i.test(v.lang); });
+    var pref=[/natural/i,/online/i,/google/i,/luciana/i,/francisca/i,/thalita/i,/antonio/i,/maria/i,/daniel/i];
+    vs.sort(function(a,b){ function sc(v){ for(var i=0;i<pref.length;i++) if(pref[i].test(v.name)) return i; return 99; } return sc(a)-sc(b); });
+    voz=vs[0]||null;
+  }
+  escolheVoz(); if(ss.onvoiceschanged!==undefined) ss.onvoiceschanged=escolheVoz;
+
+  var itens=[], idx=0, tocando=false, nossa=false, gen=0;
+  function limpa(t){
+    return t.replace(/(\d{1,2})h(\d{2})/g,'$1 e $2').replace(/(\d{1,2}):(\d{2})/g,'$1 e $2').replace(/\s+/g,' ').trim();
+  }
+  function pedacos(t){
+    if(t.length<=220) return [t];
+    var fr=t.match(/[^.!?…]+[.!?…]+["”»)]*\s*|[^.!?…]+$/g)||[t], out=[], cur='';
+    fr.forEach(function(f){ if((cur+f).length>220 && cur){ out.push(cur.trim()); cur=f; } else cur+=f; });
+    if(cur.trim()) out.push(cur.trim()); return out;
+  }
+  function monta(){
+    itens=[];
+    var k=sheet.querySelector('.kicker'), h=sheet.querySelector('h2');
+    var cab=((k?k.textContent+'. ':'')+(h?h.textContent+'.':'')).trim();
+    if(cab) itens.push({el:h||k, t:limpa(cab)});
+    sheet.querySelectorAll('.text p').forEach(function(p){ var t=limpa(p.textContent); if(t) itens.push({el:p, t:t}); });
+  }
+  function marca(el){
+    sheet.querySelectorAll('.falando').forEach(function(x){ x.classList.remove('falando'); });
+    if(el){ el.classList.add('falando'); var r=el.getBoundingClientRect(); if(r.top<80 || r.bottom>window.innerHeight-120) el.scrollIntoView({block:'center', behavior:'smooth'}); }
+  }
+  function mostraInfo(){ info.textContent=(Math.min(idx+1,itens.length))+' / '+itens.length; }
+  function falar(){
+    var g=++gen;
+    if(idx>=itens.length){ return proximoCapitulo(); }
+    var it=itens[idx]; marca(it.el); mostraInfo();
+    var partes=pedacos(it.t), j=0;
+    (function diz(){
+      if(g!==gen || !tocando) return;
+      if(j>=partes.length){ idx++; ls('ov_pos', idx); return falar(); }
+      var u=new SpeechSynthesisUtterance(partes[j++]); u.lang='pt-BR'; if(voz) u.voice=voz; u.rate=vel;
+      u.onend=function(){ if(g===gen) diz(); };
+      u.onerror=function(e){ if(g===gen && e.error!=='interrupted' && e.error!=='canceled') setTimeout(diz, 300); };
+      ss.speak(u);
+    })();
+  }
+  function proximoCapitulo(){
+    var n=document.getElementById('t-next');
+    if(!n || n.disabled){ parar(); info.textContent='fim'; return; }
+    nossa=true; n.click();
+    setTimeout(function(){ nossa=false; monta(); idx=0; if(tocando) falar(); }, 700);
+  }
+  function tocar(){ tocando=true; bPlay.textContent='❚❚'; bPlay.setAttribute('aria-label','Pausar'); document.body.classList.add('ouvindo'); ss.cancel(); setTimeout(falar, 60); }
+  function pausar(){ tocando=false; gen++; ss.cancel(); bPlay.textContent='▶'; bPlay.setAttribute('aria-label','Continuar'); }
+  function parar(){ tocando=false; gen++; ss.cancel(); bar.hidden=true; btn.setAttribute('aria-pressed','false'); btn.textContent='▶ ouvir'; document.body.classList.remove('ouvindo'); marca(null); }
+  function inicia(){
+    monta(); if(!itens.length) return;
+    // começa no primeiro parágrafo visível na tela
+    idx=0; for(var i=0;i<itens.length;i++){ var r=itens[i].el.getBoundingClientRect(); if(r.bottom>90){ idx=i; break; } }
+    bar.hidden=false; btn.setAttribute('aria-pressed','true'); btn.textContent='■ ouvindo';
+    if(!voz) escolheVoz();
+    tocar();
+  }
+  btn.addEventListener('click', function(){ if(btn.getAttribute('aria-pressed')==='true') parar(); else inicia(); });
+  bPlay.addEventListener('click', function(){ if(tocando) pausar(); else tocar(); });
+  document.getElementById('ov-parar').addEventListener('click', parar);
+  document.getElementById('ov-ant').addEventListener('click', function(){ idx=Math.max(0, idx-1); if(tocando){ ss.cancel(); setTimeout(falar,60); } else { marca(itens[idx]&&itens[idx].el); mostraInfo(); } });
+  document.getElementById('ov-prox').addEventListener('click', function(){ idx=Math.min(itens.length-1, idx+1); if(tocando){ ss.cancel(); setTimeout(falar,60); } else { marca(itens[idx]&&itens[idx].el); mostraInfo(); } });
+  bVel.addEventListener('click', function(){ var i=VEL.indexOf(vel); vel=VEL[(i+1)%VEL.length]; ls('ov_vel', vel); bVel.textContent=String(vel).replace('.',',')+'×'; if(tocando){ ss.cancel(); setTimeout(falar,60); } });
+  // tocar num parágrafo enquanto ouve: pula para ele
+  sheet.addEventListener('click', function(e){
+    if(bar.hidden) return; var p=e.target.closest && e.target.closest('.text p'); if(!p) return;
+    if(window.getSelection && String(window.getSelection()).length>0) return;
+    for(var i=0;i<itens.length;i++){ if(itens[i].el===p){ idx=i; ss.cancel(); tocando=true; tocar(); break; } }
+  });
+  // se a pessoa trocar de capítulo enquanto ouve, continua lendo o novo
+  new MutationObserver(function(){ if(nossa || bar.hidden) return; gen++; ss.cancel(); setTimeout(function(){ monta(); idx=0; if(tocando) falar(); }, 300); }).observe(sheet, {childList:true});
+  // sair da aba de leitura para
+  document.querySelectorAll('[data-tab="livro"]').forEach(function(b){ b.addEventListener('click', parar); });
+  window.addEventListener('pagehide', function(){ ss.cancel(); });
+  // atalho de teclado: barra de espaço com Alt
+  document.addEventListener('keydown', function(e){ if(e.altKey && (e.key===' ' || e.code==='Space')){ e.preventDefault(); if(bar.hidden) inicia(); else if(tocando) pausar(); else tocar(); } });
+})();
+</script>
+
 </body>
 </html>
